@@ -68,4 +68,15 @@ Other options:
 - **render**: re-lays the tab with the new string names. Columns widen where a fret becomes
   two digits. Finger numbers come from a one-finger-per-fret hand position.
 
-Tests: `python -m unittest discover -s tests -t .`
+## Tests
+
+```
+python -m unittest discover -s tests -t .
+```
+
+Coverage (install `requirements-dev.txt` first):
+
+```
+python -m coverage run --branch --source=loogtab -m unittest discover -s tests -t .
+python -m coverage report -m
+```

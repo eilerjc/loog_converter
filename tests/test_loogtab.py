@@ -1,12 +1,16 @@
+import contextlib
+import io
 import json
+import tempfile
 import unittest
 from pathlib import Path
 
+from loogtab.cli import main
 from loogtab.convert import Options, convert_song
 from loogtab.fingering import assign_fingers, finger_count
 from loogtab.parse import parse_song
 from loogtab.render import to_html, to_text
-from loogtab.theory import parse_chord, parse_tuning, transpose_chord_name
+from loogtab.theory import QUALITIES, parse_chord, parse_tuning, transpose_chord_name
 
 ROOT = Path(__file__).resolve().parent.parent
 SAMPLE_PDF = ROOT / "Friends-In-Low-Places-3-string-cigar-box-guitar-tablature.pdf"
@@ -24,6 +28,21 @@ G |-----4---------5---------5-----|
 
 def lines_of(text: str) -> list[dict]:
     return [{"text": t, "size": None, "mono": True} for t in text.splitlines()]
+
+
+def events(song: dict) -> list[dict]:
+    return [ev for item in song["items"] if item["type"] == "tab" for ev in item["events"]]
+
+
+def shape_of(ev: dict, n: int) -> tuple:
+    shape = [None] * n
+    for nt in ev["notes"]:
+        shape[nt["string"]] = nt.get("fret", "x")
+    return tuple(shape)
+
+
+def pitch_classes(ev: dict) -> set:
+    return {nt["pitch"] % 12 for nt in ev["notes"] if "pitch" in nt}
 
 
 def shapes_by_chord(song: dict) -> dict:
@@ -117,6 +136,155 @@ class PipelineTests(unittest.TestCase):
         shapes = shapes_by_chord(conv)
         self.assertEqual(shapes["G"], (0, 0, 3))
         self.assertEqual(shapes["D"], (2, 3, 2))
+
+
+# a "C" label over the notes G B D: the name does not fit, so the notes themselves count
+MISNAMED_TAB = """\
+Riff:   C
+G |-----0-----|
+D |-----0-----|
+G |-----4-----|
+"""
+
+
+class SimplifyMaxTests(unittest.TestCase):
+    """--simplify max: only root and 3rd are essential, so 7ths and extensions may go."""
+
+    def test_max_essentials_are_a_subset(self):
+        for qual, (tones, ess, ess_max) in QUALITIES.items():
+            with self.subTest(quality=qual):
+                self.assertLessEqual(set(ess_max), set(ess))
+                self.assertLessEqual(set(ess), set(tones))
+                if ess_max:   # dim7 has none: any three of its notes will do
+                    self.assertIn(0, ess_max)
+
+    def test_max_drops_sevenths_and_extensions(self):
+        # name -> essential pitch classes under max: root and 3rd only
+        expect = {"G7": {7, 11}, "Cmaj7": {0, 4}, "Am7": {9, 0}, "C6": {0, 4},
+                  "D9": {2, 6}, "Em9": {4, 7}, "Cadd9": {0, 4}, "Asus4": {9, 2},
+                  "G7sus4": {7, 0}}
+        for name, pcs in expect.items():
+            with self.subTest(chord=name):
+                self.assertEqual(parse_chord(name, "max").essential, pcs)
+        # these have nothing to give up, so max keeps every essential tone
+        for name in ("Bdim", "Bm7b5", "Caug", "G5"):
+            with self.subTest(chord=name):
+                self.assertEqual(parse_chord(name, "max").essential,
+                                 parse_chord(name).essential)
+        # a slash chord's bass note stays optional
+        self.assertEqual(parse_chord("D7/F#", "max").essential, {2, 6})
+        self.assertIn(6, parse_chord("D7/F#", "max").tones)
+
+    def test_text_tab_d7(self):
+        song = parse_song(lines_of(TEXT_TAB))
+        chords = convert_song(song, "GBE", Options(simplify="chords"))
+        mx = convert_song(song, "GBE", Options(simplify="max"))
+        d7 = {c: next(ev for ev in events(s) if ev.get("chord") == "D7")
+              for c, s in (("chords", chords), ("max", mx))}
+        self.assertIn(0, pitch_classes(d7["chords"]))        # chords keeps the 7th (C)
+        self.assertEqual(pitch_classes(d7["max"]), {2, 6, 9})  # max plays a plain D
+        self.assertEqual(mx["conversion"]["simplify"], "max")
+        # chords with nothing to drop look the same in both modes
+        self.assertEqual(shapes_by_chord(mx)["G"], shapes_by_chord(chords)["G"])
+        self.assertEqual(shapes_by_chord(mx)["C"], shapes_by_chord(chords)["C"])
+
+    def test_misnamed_chord_keeps_its_notes(self):
+        conv = convert_song(parse_song(lines_of(MISNAMED_TAB)), "GBE", Options(simplify="max"))
+        (ev,) = events(conv)
+        self.assertEqual(pitch_classes(ev), {7, 11, 2})
+
+    def test_max_with_transpose(self):
+        conv = convert_song(parse_song(lines_of(TEXT_TAB)), "GBE",
+                            Options(simplify="max", transpose=2))
+        e7 = next(ev for ev in events(conv) if ev.get("chord") == "E7")
+        self.assertLessEqual({4, 8}, pitch_classes(e7))   # E and G#
+
+    @unittest.skipUnless(SAMPLE_PDF.exists(), "sample PDF not present")
+    def test_sample_pdf_max(self):
+        from loogtab.textio import read_source
+        song = parse_song(read_source(SAMPLE_PDF))
+        chords = convert_song(song, "GBE", Options(simplify="chords"))
+        mx = convert_song(song, "GBE", Options(simplify="max"))
+        self.assertEqual(mx["conversion"]["notes_dropped"], 0)
+        for orig, c, m in zip(events(song), events(chords), events(mx)):
+            if len(orig["notes"]) >= 2 and orig.get("harmony"):
+                chord = parse_chord(orig["harmony"], "max")
+                with self.subTest(chord=orig["harmony"]):
+                    pcs = pitch_classes(m)
+                    self.assertLessEqual(chord.essential, pcs)
+                    self.assertGreaterEqual(len(pcs), chord.min_distinct)
+                    self.assertLessEqual(finger_count(shape_of(m, 3)),
+                                         finger_count(shape_of(c, 3)))
+            elif len(orig["notes"]) == 1:   # melody notes keep their pitch
+                self.assertEqual([nt["pitch"] for nt in m["notes"]],
+                                 [nt["pitch"] for nt in c["notes"]])
+        # D7 gives up its 7th and shares D's shape, so there is one shape fewer to learn
+        self.assertNotEqual(shapes_by_chord(chords)["D7"], shapes_by_chord(chords)["D"])
+        self.assertEqual(shapes_by_chord(mx)["D7"], (2, 3, 2))
+        self.assertEqual(shapes_by_chord(mx)["D"], (2, 3, 2))
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.tab = self.dir / "song.txt"
+        self.tab.write_text(TEXT_TAB, encoding="utf-8")
+
+    def cli(self, *args: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main([str(a) for a in args])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_simplify_levels_and_file_names(self):
+        self.assertEqual(self.cli("parse", self.tab)[0], 0)
+        src = self.dir / "song.json"
+        for flags, name, level in ((["-s", "max"], "song_GBE_simplest.json", "max"),
+                                   (["-s"], "song_GBE_simple.json", "chords"),
+                                   (["--simplify", "chords"], "song_GBE_simple.json", "chords"),
+                                   ([], "song_GBE.json", "off")):
+            with self.subTest(flags=flags):
+                code, out, _ = self.cli("convert", src, *flags)
+                self.assertEqual(code, 0)
+                self.assertIn(name, out)
+                self.assertEqual(json.loads((self.dir / name).read_text("utf-8"))
+                                 ["conversion"]["simplify"], level)
+
+    def test_bad_simplify_level(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+            main(["convert", str(self.tab), "-s", "hardest"])
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_run_max(self):
+        out_dir = self.dir / "out"
+        code, _, _ = self.cli("run", self.tab, "-s", "max", "-d", out_dir)
+        self.assertEqual(code, 0)
+        names = sorted(p.name for p in out_dir.iterdir())
+        self.assertEqual(names, ["song.json", "song_GBE_simplest.html",
+                                 "song_GBE_simplest.json", "song_GBE_simplest.txt"])
+        song = json.loads((out_dir / "song_GBE_simplest.json").read_text("utf-8"))
+        self.assertEqual(shapes_by_chord(song)["D7"], (2, 3, 2))
+
+    def test_render_and_extract(self):
+        self.cli("parse", self.tab)
+        code, _, _ = self.cli("render", self.dir / "song.json", "--format", "txt",
+                              "-o", self.dir / "printed")
+        self.assertEqual(code, 0)
+        self.assertIn("la la la", (self.dir / "printed.txt").read_text("utf-8"))
+        code, _, _ = self.cli("extract", self.tab, "-o", self.dir / "x.txt")
+        self.assertEqual(code, 0)
+        self.assertEqual((self.dir / "x.txt").read_text("utf-8"), TEXT_TAB)
+
+    def test_errors(self):
+        code, _, err = self.cli("convert", self.tab)   # not song JSON
+        self.assertEqual(code, 2)
+        self.assertIn("error:", err)
+        self.cli("parse", self.tab)
+        code, _, err = self.cli("convert", self.dir / "song.json", "--to", "GQX")
+        self.assertEqual(code, 2)
+        self.assertIn("Cannot read tuning", err)
 
 
 if __name__ == "__main__":
