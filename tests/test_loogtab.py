@@ -224,6 +224,137 @@ class SimplifyMaxTests(unittest.TestCase):
         self.assertEqual(shapes_by_chord(mx)["D"], (2, 3, 2))
 
 
+# strings named on the tab, in a tuning that is not a preset (open A, high string first)
+OPEN_A_TAB = """\
+Open A Song
+
+        A         D         E
+A |-----0---------5---------7-----|
+E |-----0---------5---------7-----|
+A |-----0---------5---------7-----|
+"""
+
+# no string names: the tuning has to come from --tuning
+UNNAMED_TAB = """\
+|-----0-----2-----|
+|-----0-----3-----|
+|-----0-----2-----|
+"""
+
+
+class NonPresetTuningTests(unittest.TestCase):
+    """Tunings that are not presets, mostly without octave numbers, so the octaves are
+    worked out: the lowest string in E3..D#4, each next string the first pitch above."""
+
+    def test_octaves_are_worked_out(self):
+        expect = {
+            "AEA": [57, 64, 69],
+            "A E A": [57, 64, 69],
+            "A,E,A": [57, 64, 69],
+            "Bb F Bb": [58, 65, 70],
+            "F#C#F#": [54, 61, 66],
+            "C G D A": [60, 67, 74, 81],
+            "EAD": [52, 57, 62],       # E: lowest choice for the first string
+            "D#A#D#": [63, 70, 75],    # D#: highest choice for the first string
+            "AA": [57, 69],            # a repeated note goes up an octave, not a unison
+        }
+        for spec, midi in expect.items():
+            with self.subTest(tuning=spec):
+                self.assertEqual(parse_tuning(spec)["midi"], midi)
+        self.assertEqual(parse_tuning("Bb F Bb")["names"], ["Bb", "F", "Bb"])  # flats kept
+
+    def test_first_string_range_for_every_note(self):
+        for name in ("C", "C#", "Db", "D", "D#", "Eb", "E", "F", "F#", "Gb", "G", "G#", "Ab",
+                     "A", "A#", "Bb", "B"):
+            with self.subTest(note=name):
+                low, high = parse_tuning(f"{name} {name}")["midi"]
+                self.assertTrue(52 <= low <= 63, low)   # E3..D#4
+                self.assertEqual(high, low + 12)
+
+    def test_explicit_octaves(self):
+        self.assertEqual(parse_tuning("A2 E3 A3")["midi"], [45, 52, 57])
+        self.assertEqual(parse_tuning("Ab3 Eb4")["midi"], [56, 63])
+        with self.assertRaisesRegex(ValueError, "octave for every string"):
+            parse_tuning("A2 E A")
+
+    def test_tab_names_its_strings(self):
+        song = parse_song(lines_of(OPEN_A_TAB))
+        self.assertEqual(song["tuning"], {"names": ["A", "E", "A"], "midi": [57, 64, 69]})
+        self.assertNotIn("warnings", song)
+        for ev in events(song):
+            for nt in ev["notes"]:
+                self.assertEqual(nt["pitch"], song["tuning"]["midi"][nt["string"]] + nt["fret"])
+        self.assertEqual([ev["chord"] for ev in events(song)], ["A", "D", "E"])
+
+    def test_tuning_option(self):
+        with self.assertRaisesRegex(ValueError, "--tuning"):
+            parse_song(lines_of(UNNAMED_TAB))
+        song = parse_song(lines_of(UNNAMED_TAB), "A E A")
+        self.assertEqual([sorted(nt["pitch"] for nt in ev["notes"]) for ev in events(song)],
+                         [[57, 64, 69], [59, 67, 71]])
+        # four strings given for a three-string tab: the block is kept as text, with a warning
+        song = parse_song(lines_of(UNNAMED_TAB), "C G D A")
+        self.assertEqual(events(song), [])
+        self.assertIn("does not have 4 strings", song["warnings"][0])
+
+    def assert_same_notes(self, before: dict, after: dict) -> None:
+        """Exact mode: the song moves by whole octaves; a note that still does not fit may
+        move by octaves on its own, and those moves add up to notes_moved_octave."""
+        conv = after["conversion"]
+        self.assertEqual(conv["notes_dropped"], 0)
+        self.assertEqual(conv["octave_shift"] % 12, 0)
+        moved = 0
+        for a, b in zip(events(before), events(after)):
+            want = {nt["pitch"] + conv["octave_shift"] for nt in a["notes"]}
+            got = [nt["pitch"] for nt in b["notes"]]
+            self.assertEqual(len(got), len(want))
+            self.assertEqual({p % 12 for p in got}, {p % 12 for p in want})
+            # an octave A-A pair shares a pitch class: match each note to the nearest one
+            moved += sum(min(abs(p - w) for w in want if w % 12 == p % 12) // 12 for p in got)
+        self.assertEqual(moved, conv["notes_moved_octave"])
+
+    def test_convert_to_non_preset(self):
+        song = parse_song(lines_of(TEXT_TAB))               # GDG
+        for target, n in (("A E A", 3), ("C G D A", 4), ("Bb F Bb", 3)):
+            with self.subTest(target=target):
+                conv = convert_song(song, target, Options())
+                self.assertEqual(conv["tuning"], parse_tuning(target))
+                self.assertEqual(conv["conversion"]["from"]["names"], ["G", "D", "G"])
+                self.assertTrue(all(0 <= nt["string"] < n and 0 <= nt["fret"] <= 15
+                                    for ev in events(conv) for nt in ev["notes"]))
+                self.assert_same_notes(song, conv)
+
+    def test_convert_from_non_preset(self):
+        song = parse_song(lines_of(OPEN_A_TAB))
+        self.assert_same_notes(song, convert_song(song, "GBE", Options()))
+        for level in ("chords", "max"):
+            with self.subTest(simplify=level):
+                conv = convert_song(song, "GBE", Options(simplify=level))
+                for ev in events(conv):
+                    self.assertLessEqual(parse_chord(ev["chord"], level).essential,
+                                         pitch_classes(ev))
+
+    def test_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "a.txt").write_text(OPEN_A_TAB, encoding="utf-8")
+            (tmp / "u.txt").write_text(UNNAMED_TAB, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(["parse", str(tmp / "a.txt")]), 0)
+                self.assertEqual(main(["convert", str(tmp / "a.json"), "--to", "C G D A"]), 0)
+                self.assertEqual(main(["parse", str(tmp / "u.txt")]), 2)
+                self.assertEqual(main(["run", str(tmp / "u.txt"), "--tuning", "A E A",
+                                       "--to", "Bb F Bb", "--format", "txt"]), 0)
+            self.assertIn("--tuning", err.getvalue())
+            conv = json.loads((tmp / "a_CGDA.json").read_text("utf-8"))
+            self.assertEqual(conv["tuning"]["names"], ["C", "G", "D", "A"])
+            self.assertEqual(json.loads((tmp / "u.json").read_text("utf-8"))["tuning"]["names"],
+                             ["A", "E", "A"])
+            text = (tmp / "u_BbFBb.txt").read_text("utf-8")
+            self.assertIn("Bb|", text.replace(" ", ""))
+
+
 class CliTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
