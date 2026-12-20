@@ -1,2 +1,1 @@
--r requirements.txt
-coverage>=7
+-e .[dev]

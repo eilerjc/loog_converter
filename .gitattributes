@@ -1,0 +1,4 @@
+# keep LF everywhere, so Windows and Linux checkouts match and git stops warning
+* text=auto eol=lf
+*.pdf binary
+*.png binary

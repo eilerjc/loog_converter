@@ -27,6 +27,8 @@ PRESETS = {
 }
 
 NOTE_TOKEN_RE = re.compile(r"([A-G])([#b]?)(-?\d+)?")
+# spaces, commas, or a dash before a note name ("A-E-A"); a dash before a digit is an octave
+TUNING_SEP_RE = re.compile(r"[\s,]+|-(?=[A-Ga-g])")
 
 
 def note_name(pc: int, flats: bool = False) -> str:
@@ -38,18 +40,25 @@ def midi_name(midi: int) -> str:
 
 
 def parse_tuning(spec: str) -> dict:
-    """'GDG', 'G2 D3 G3', 'G,D,G' or a preset name -> {"names": [...], "midi": [...]},
-    both ordered low string -> high string."""
+    """'GDG', 'G2 D3 G3', 'G,D,G', 'g-d-g' or a preset name -> {"names": [...], "midi": [...]},
+    both ordered low string -> high string.
+
+    Separated names may be any case ('a e a'). Run together, lowercase is read only when it
+    has no 'b' ('aea'), since in 'ebe' the b could be a flat or the note B."""
     key = re.sub(r"[\s,\-]", "", spec).lower()
     if key in PRESETS:
         spec = PRESETS[key]
-    compact = re.sub(r"[\s,]", "", spec)
-    compact = compact[:1].upper() + compact[1:] if compact else compact
+    parts = [p for p in TUNING_SEP_RE.split(spec.strip()) if p]
+    if len(parts) == 1 and parts[0].islower() and "b" not in parts[0]:
+        parts = [parts[0].upper()]
+    compact = "".join(p[:1].upper() + p[1:] for p in parts)
     tokens = list(NOTE_TOKEN_RE.finditer(compact))
     if not tokens or "".join(t.group(0) for t in tokens) != compact:
+        hint = (" Separate lowercase names with spaces, such as 'e b e'."
+                if any(c.islower() and c != "b" for c in spec) else "")
         raise ValueError(
             f"Cannot read tuning {spec!r}. Give note names from low string to high, such as "
-            f"'GDG' or 'G2 D3 G3', or a preset: {', '.join(sorted(PRESETS))}")
+            f"'GDG' or 'G2 D3 G3', or a preset: {', '.join(sorted(PRESETS))}.{hint}")
     have_oct = [t.group(3) is not None for t in tokens]
     if any(have_oct) and not all(have_oct):
         raise ValueError(f"Tuning {spec!r}: give an octave for every string or for none.")

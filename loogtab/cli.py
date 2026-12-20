@@ -37,6 +37,14 @@ def tag(spec: str) -> str:
     return re.sub(r"\W+", "", spec)
 
 
+SIMPLIFY_SUFFIX = {"off": "", "chords": "_simple", "max": "_simplest"}
+
+
+def out_suffix(args) -> str:
+    """File name suffix for a conversion: target tuning, then simplify level (GBE_simple)."""
+    return tag(args.target) + SIMPLIFY_SUFFIX[args.simplify]
+
+
 def do_parse(args) -> dict:
     lines = read_source(args.input)
     song = parse_song(lines, args.tuning, args.title, args.input.name)
@@ -141,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
             save(do_parse(args), args.output or args.input.with_suffix(".json"))
         elif args.cmd == "convert":
             song = convert_song(load(args.input), args.target, options(args))
-            suffix = tag(args.target) + {"off": "", "chords": "_simple", "max": "_simplest"}[args.simplify]
+            suffix = out_suffix(args)
             save(song, args.output or args.input.with_name(f"{args.input.stem}_{suffix}.json"))
         elif args.cmd == "render":
             base = args.output or args.input.with_suffix("")
@@ -153,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
             song = do_parse(args)
             save(song, outdir / f"{stem}.json")
             conv = convert_song(song, args.target, options(args))
-            suffix = tag(args.target) + {"off": "", "chords": "_simple", "max": "_simplest"}[args.simplify]
+            suffix = out_suffix(args)
             save(conv, outdir / f"{stem}_{suffix}.json")
             do_render(conv, outdir / f"{stem}_{suffix}", args.format, args.pdf)
         elif args.cmd == "extract":

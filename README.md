@@ -8,8 +8,11 @@ printable page with chord diagrams (strings, frets, finger numbers) and finger n
 
 ```
 py -3.12 -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m pip install -e .
 ```
+
+This installs the `loogtab` command into the venv. `python -m loogtab` works the same way, and
+also runs without installing if you install only `requirements.txt`. Python 3.10 or later.
 
 Printing to PDF uses Edge or Chrome, if one is installed. Without one, open the HTML file and
 print it.
@@ -48,7 +51,12 @@ save that text, fix it, and run the `.txt` file instead.
 
 Other options:
 
-- `--to` sets the target tuning: `GBE`, `"D G B E"`, `"G3 B3 E4"`, or a preset (`gdg dad gbe loog dgbe standard ukulele` and others).
+- `--to` sets the target tuning, low string to high: `GBE`, `"D G B E"`, `"G3 B3 E4"`, `a-e-a`,
+  or a preset (`gdg dad gbe loog dgbe standard ukulele` and others). Names may be separated by
+  spaces, commas or dashes, in any case. Lowercase names run together (`aea`) work only without a
+  `b`: in `ebe` the `b` could be a flat or the note B, so write `e b e` or `eb e`. Without octave
+  numbers, the lowest string is placed between E3 and D#4 and each next string goes to the first
+  matching note above it.
 - `--tuning` on `parse`/`run` sets the source tuning, if the tab doesn't name its strings.
 - `--max-fret` (default 15) is the highest fret to use. Notes above it move down an octave, and the output says how many moved.
 - `--max-span` sets the widest finger stretch, in frets.
@@ -74,9 +82,12 @@ Other options:
 python -m unittest discover -s tests -t .
 ```
 
-Coverage (install `requirements-dev.txt` first):
+Coverage (install with `pip install -e .[dev]` first; settings are in `pyproject.toml`):
 
 ```
-python -m coverage run --branch --source=loogtab -m unittest discover -s tests -t .
-python -m coverage report -m
+python -m coverage run -m unittest discover -s tests -t .
+python -m coverage report
 ```
+
+GitHub runs the tests on every push (`.github/workflows/tests.yml`). The sample PDF is not in the
+repository, so the tests that need it are skipped there.

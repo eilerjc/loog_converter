@@ -277,6 +277,27 @@ class NonPresetTuningTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "octave for every string"):
             parse_tuning("A2 E A")
 
+    def test_spellings(self):
+        aea = parse_tuning("AEA")
+        for spec in ("a e a", "A-E-A", "a-e-a", "aea", "  a, e ,a  ", "A, E, A"):
+            with self.subTest(tuning=spec):
+                self.assertEqual(parse_tuning(spec), aea)
+        self.assertEqual(parse_tuning("c g d a"), parse_tuning("C G D A"))
+        self.assertEqual(parse_tuning("eb bb eb")["names"], ["Eb", "Bb", "Eb"])  # b as a flat
+        self.assertEqual(parse_tuning("e b e")["names"], ["E", "B", "E"])        # b as a note
+        self.assertEqual(parse_tuning("f#c#f#")["names"], ["F#", "C#", "F#"])
+        self.assertEqual(parse_tuning("G2-D3-G3")["midi"], [43, 50, 55])
+        self.assertEqual(parse_tuning("C-1 G-1")["midi"], [0, 7])  # a dash before a digit
+        self.assertEqual(parse_tuning("g-d-g"), parse_tuning("GDG"))            # preset
+
+    def test_ambiguous_lowercase_is_refused(self):
+        # run together, "ebe" could be E B E or Eb E: ask for spaces rather than guess
+        with self.assertRaisesRegex(ValueError, "Separate lowercase names with spaces"):
+            parse_tuning("ebe")
+        with self.assertRaises(ValueError) as cm:
+            parse_tuning("GQX")
+        self.assertNotIn("lowercase", str(cm.exception))
+
     def test_tab_names_its_strings(self):
         song = parse_song(lines_of(OPEN_A_TAB))
         self.assertEqual(song["tuning"], {"names": ["A", "E", "A"], "midi": [57, 64, 69]})
@@ -355,6 +376,83 @@ class NonPresetTuningTests(unittest.TestCase):
             self.assertIn("Bb|", text.replace(" ", ""))
 
 
+class AllowMuteTests(unittest.TestCase):
+    """--allow-mute: a simplified chord may leave a string unplayed (x)."""
+
+    def convert(self, target: str, mute: bool) -> dict:
+        return convert_song(parse_song(lines_of(TEXT_TAB)), target,
+                            Options(simplify="chords", allow_mute=mute))
+
+    def test_off_by_default(self):
+        for target in ("GBE", "D G B E"):
+            with self.subTest(target=target):
+                notes = [nt for ev in events(self.convert(target, False)) for nt in ev["notes"]]
+                self.assertFalse(any(nt.get("muted") for nt in notes))
+
+    def test_muted_strings(self):
+        for target, n in (("GBE", 3), ("D G B E", 4)):
+            with self.subTest(target=target):
+                conv = self.convert(target, True)
+                muted = 0
+                for ev in events(conv):
+                    shape = shape_of(ev, n)
+                    muted += shape.count("x")
+                    self.assertEqual(len(ev["notes"]), n)       # every string accounted for
+                    self.assertGreaterEqual(n - shape.count("x"), 2)  # still a chord
+                    self.assertLessEqual(parse_chord(ev["chord"]).essential, pitch_classes(ev))
+                    for nt in ev["notes"]:
+                        if nt.get("muted"):
+                            self.assertEqual(set(nt), {"string", "muted"})  # no pitch or finger
+                self.assertGreater(muted, 0)
+
+    def test_never_more_fingers(self):
+        for target, n in (("GBE", 3), ("D G B E", 4)):
+            with self.subTest(target=target):
+                plain, mute = self.convert(target, False), self.convert(target, True)
+                for a, b in zip(events(plain), events(mute)):
+                    self.assertLessEqual(finger_count(shape_of(b, n)),
+                                         finger_count(shape_of(a, n)))
+
+    def test_render(self):
+        conv = self.convert("GBE", True)
+        (ev,) = [ev for ev in events(conv) if "x" in shape_of(ev, 3)][:1]
+        s = shape_of(ev, 3).index("x")
+        row = next(ln for ln in to_text(conv).splitlines()
+                   if ln.startswith(conv["tuning"]["names"][s] + " |"))
+        self.assertIn("x", row)
+        self.assertIn("&#215;", to_html(conv))   # the diagram marks the string with a cross
+
+
+class TransposeTests(unittest.TestCase):
+    """--transpose renames chords above the tab and on plain chord lines; lyrics stay."""
+
+    SONG = "Song\n\nIntro: G  C  D7  Bb\n\n" + TEXT_TAB.split("\n", 2)[2]
+
+    def text_lines(self, conv: dict) -> list[str]:
+        return [it["text"] for it in conv["items"] if it["type"] == "text"]
+
+    def test_chord_lines(self):
+        song = parse_song(lines_of(self.SONG))
+        for semis, line, labels in ((2, "Intro: A  D  E7  C", ["A", "D", "E7"]),
+                                    (1, "Intro: G#  C#  D#7  B", ["G#", "C#", "D#7"]),
+                                    (-2, "Intro: F  A#  C7  Ab", ["F", "A#", "C7"]),
+                                    (12, "Intro: G  C  D7  Bb", ["G", "C", "D7"])):
+            with self.subTest(semitones=semis):
+                conv = convert_song(song, "GBE", Options(transpose=semis))
+                self.assertIn(line, self.text_lines(conv))
+                self.assertEqual([ev["chord"] for ev in events(conv)], labels)
+                self.assertIn("la la la", to_text(conv))
+
+    def test_pitches_follow(self):
+        song = parse_song(lines_of(TEXT_TAB))
+        a = convert_song(song, "GBE", Options(octave="1"))
+        b = convert_song(song, "GBE", Options(octave="1", transpose=2))
+        for x, y in zip(events(a), events(b)):
+            self.assertEqual({nt["pitch"] % 12 for nt in y["notes"]},
+                             {(nt["pitch"] + 2) % 12 for nt in x["notes"]})
+        self.assertEqual(b["conversion"]["transpose"], 2)
+
+
 class CliTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -382,6 +480,13 @@ class CliTests(unittest.TestCase):
                 self.assertIn(name, out)
                 self.assertEqual(json.loads((self.dir / name).read_text("utf-8"))
                                  ["conversion"]["simplify"], level)
+
+    def test_lowercase_dashed_tuning(self):
+        self.cli("parse", self.tab)
+        code, out, _ = self.cli("convert", self.dir / "song.json", "--to", "a-e-a")
+        self.assertEqual(code, 0)
+        conv = json.loads((self.dir / "song_aea.json").read_text("utf-8"))
+        self.assertEqual(conv["tuning"]["names"], ["A", "E", "A"])
 
     def test_bad_simplify_level(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:

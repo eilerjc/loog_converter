@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "loogtab"
+version = "0.1.0"
+description = "Convert stringed-instrument tablature between tunings, e.g. GDG cigar box guitar to GBE Loog."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["pdfplumber>=0.11"]
+
+[project.optional-dependencies]
+dev = ["coverage>=7"]
+
+[project.scripts]
+loogtab = "loogtab.cli:main"
+
+[tool.setuptools]
+packages = ["loogtab"]
+
+[tool.coverage.run]
+branch = true
+source = ["loogtab"]
+
+[tool.coverage.report]
+show_missing = true
