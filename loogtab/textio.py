@@ -11,9 +11,28 @@ from pathlib import Path
 logging.getLogger("pdfminer").setLevel(logging.ERROR)  # noisy font warnings
 
 
-def read_source(path: Path) -> list[dict]:
+READERS = ("auto", "text", "staff")
+
+
+def read_source(path: Path, reader: str = "auto", part: int = 1) -> list[dict]:
+    """reader: "text" for tabs typed as text (in a text file, or a PDF of one), "staff" for
+    PDFs with drawn tab staves (see staffpdf.py), "auto" to tell from the file. part: which
+    tab staff of a system to read, for "staff" PDFs with several guitar parts (1 = top)."""
+    if reader not in READERS:
+        raise ValueError(f"Unknown reader {reader!r}; use one of {', '.join(READERS)}.")
+    if part < 1:
+        raise ValueError("--part counts from 1 (the top tab staff of each system).")
     if path.suffix.lower() == ".pdf":
+        if reader in ("auto", "staff"):
+            from .staffpdf import read_staff_pdf
+            lines = read_staff_pdf(path, part)
+            if lines is not None:
+                return lines
+            if reader == "staff":
+                raise ValueError(f"{path} has no drawn tab staves; try --reader text.")
         return read_pdf(path)
+    if reader == "staff":
+        raise ValueError("--reader staff reads PDFs only.")
     text = path.read_text(encoding="utf-8-sig", errors="replace")
     return [{"text": line.rstrip(), "size": None, "mono": True} for line in text.splitlines()]
 

@@ -17,7 +17,7 @@ from pathlib import Path
 from .convert import Options, convert_song
 from .parse import parse_song
 from .render import html_to_pdf, to_html, to_text
-from .textio import read_source
+from .textio import READERS, read_source
 from .theory import PRESETS
 
 
@@ -46,7 +46,7 @@ def out_suffix(args) -> str:
 
 
 def do_parse(args) -> dict:
-    lines = read_source(args.input)
+    lines = read_source(args.input, args.reader, args.part)
     song = parse_song(lines, args.tuning, args.title, args.input.name)
     return song
 
@@ -75,7 +75,18 @@ def do_render(song: dict, base: Path, fmt: str, pdf: bool) -> None:
                 print(f"could not make the PDF: {e}", file=sys.stderr)
 
 
+def add_reader_args(p) -> None:
+    p.add_argument("--reader", choices=READERS, default="auto",
+                   help="how to read the input: 'text' for tab typed as text, 'staff' for a PDF "
+                        "with drawn tab staves (TabView, Power Tab, Guitar Pro...); default: "
+                        "tell from the file")
+    p.add_argument("--part", type=int, default=1,
+                   help="for drawn staves: which tab staff of each system to read, when the "
+                        "PDF has several guitar parts (1 = top, the default)")
+
+
 def add_parse_args(p) -> None:
+    add_reader_args(p)
     p.add_argument("--tuning", help="tuning of the input tab, low to high (default: read from "
                                     "the string names on the tab)")
     p.add_argument("--title", help="song title (default: the biggest text in a PDF, or the "
@@ -142,6 +153,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("extract", help="show the text read from a PDF (to check or hand-fix)")
     p.add_argument("input", type=Path)
     p.add_argument("-o", "--output", type=Path)
+    add_reader_args(p)
 
     args = ap.parse_args(argv)
     try:
@@ -165,7 +177,11 @@ def main(argv: list[str] | None = None) -> int:
             save(conv, outdir / f"{stem}_{suffix}.json")
             do_render(conv, outdir / f"{stem}_{suffix}", args.format, args.pdf)
         elif args.cmd == "extract":
-            text = "\n".join(ln["text"] for ln in read_source(args.input)) + "\n"
+            lines = read_source(args.input, args.reader, args.part)
+            for ln in lines:
+                if ln.get("warning"):
+                    print(f"note: {ln['text']}", file=sys.stderr)
+            text = "\n".join(ln["text"] for ln in lines if not ln.get("warning")) + "\n"
             if args.output:
                 args.output.write_text(text, encoding="utf-8")
                 print(f"wrote {args.output}")

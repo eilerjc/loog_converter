@@ -130,6 +130,9 @@ def guess_title(lines: list[dict]) -> str | None:
 
 def parse_song(lines: list[dict], tuning_spec: str | None = None, title: str | None = None,
                source: str | None = None) -> dict:
+    # notes from the reader (e.g. guitar parts it left out) become the song's warnings
+    warnings = [ln["text"] for ln in lines if ln.get("warning")]
+    lines = [ln for ln in lines if not ln.get("warning")]
     texts = [ln["text"] for ln in lines]
     tab_rows = [parse_tab_line(t) for t in texts]
 
@@ -157,6 +160,10 @@ def parse_song(lines: list[dict], tuning_spec: str | None = None, title: str | N
             if all(names):
                 tuning = tuning_from_names(list(reversed(names)))
                 break
+        if tuning is None and blocks and all(b - a == 6 for a, b in blocks):
+            tuning = parse_tuning("standard")
+            warnings.append("The tab does not name its strings; read as standard guitar "
+                            "tuning E A D G B E. Give --tuning if it is tuned otherwise.")
         if tuning is None:
             raise ValueError("The tab does not name its strings; give the tuning with --tuning.")
     n = len(tuning["midi"])
@@ -218,6 +225,8 @@ def parse_song(lines: list[dict], tuning_spec: str | None = None, title: str | N
             "tuning": tuning,
             "items": items}
     if skipped:
-        song["warnings"] = [f"Tab at line(s) {', '.join(map(str, skipped))} does not have "
-                            f"{n} strings; kept as plain text."]
+        warnings.append(f"Tab at line(s) {', '.join(map(str, skipped))} does not have "
+                        f"{n} strings; kept as plain text.")
+    if warnings:
+        song["warnings"] = warnings
     return song

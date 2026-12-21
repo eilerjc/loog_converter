@@ -41,6 +41,25 @@ format is described at the top of [loogtab/parse.py](loogtab/parse.py).
 `python -m loogtab extract song.pdf` shows the text read from a PDF. If a PDF parses badly,
 save that text, fix it, and run the `.txt` file instead.
 
+## Two kinds of PDF
+
+- **Typed tab**: the tab is text, such as `G |--0--2--|`, as in most free tab sites' PDFs.
+- **Drawn staves**: notation programs (TabView, Power Tab, Guitar Pro and others) draw the
+  strings as lines and set the fret numbers on them, usually under a staff of notation. These
+  are rebuilt as typed tab first (see `extract`), then read the same way.
+
+The kind is detected from the file. `--reader text` or `--reader staff` on `parse`, `run` or
+`extract` forces one. Details for drawn staves:
+
+- A system with several tab staves (rhythm and lead guitar, say) gives one part: the top one
+  by default. `--part 2` reads the next one down, and so on. Systems without that part are left
+  out. The output says how many systems had more than one part.
+- Grey fret numbers are tied notes still ringing, so they are not played again.
+- Chord names above a system are attached to the notes under them. Section names and other
+  text between systems are kept; page headers, footers and chord-diagram charts are not.
+- These PDFs rarely name the strings. A tab with 6 unnamed strings is read in standard tuning
+  (E A D G B E), and the output says so; use `--tuning` if the song is tuned otherwise.
+
 ## Conversion modes
 
 | option | what you get |
@@ -57,7 +76,7 @@ Other options:
   `b`: in `ebe` the `b` could be a flat or the note B, so write `e b e` or `eb e`. Without octave
   numbers, the lowest string is placed between E3 and D#4 and each next string goes to the first
   matching note above it.
-- `--tuning` on `parse`/`run` sets the source tuning, if the tab doesn't name its strings.
+- `--tuning` on `parse`/`run` sets the source tuning, if the tab doesn't name its strings (6 unnamed strings are read as standard tuning).
 - `--max-fret` (default 15) is the highest fret to use. Notes above it move down an octave, and the output says how many moved.
 - `--max-span` sets the widest finger stretch, in frets.
 - `--allow-mute` lets a chord leave a string unplayed.
@@ -67,7 +86,8 @@ Other options:
 ## How it works
 
 - **parse**: reads text from the PDF on a monospace character grid, so tab columns stay exactly
-  aligned. It finds the tab blocks, the note columns ("events"), the chord names above them,
+  aligned. For drawn staves, [loogtab/staffpdf.py](loogtab/staffpdf.py) rebuilds each staff as
+  typed tab first. It finds the tab blocks, the note columns ("events"), the chord names above them,
   and the lyrics below.
 - **convert**: lists candidate shapes for each event on the new strings, each with a difficulty
   cost (fingers, stretch, position, missing chord tones). It then picks the cheapest path

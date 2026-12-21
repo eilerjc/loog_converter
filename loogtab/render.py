@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 from .convert import add_fingers
+from .theory import parse_chord
 
 FINGER_NAMES = {1: "index", 2: "middle", 3: "ring", 4: "pinky"}
 
@@ -91,7 +92,9 @@ def layout_tab(item: dict, names: list[str]):
 
 
 def chord_shapes(song: dict) -> list[dict]:
-    """Distinct shapes played for each named chord, in order of first use."""
+    """Distinct shapes played for each named chord, in order of first use. A column of
+    notes that are not all in the chord (a passing double-stop while the chord is in force)
+    is not a shape of that chord, and is not listed."""
     n = len(song["tuning"]["midi"])
     found: dict[tuple, dict] = {}
     for item in song["items"]:
@@ -100,6 +103,9 @@ def chord_shapes(song: dict) -> list[dict]:
         for ev in item["events"]:
             name = ev.get("harmony")
             if not name or len(ev["notes"]) < 2:
+                continue
+            chord = parse_chord(name)
+            if chord and not {nt["pitch"] % 12 for nt in ev["notes"] if "pitch" in nt} <= chord.tones:
                 continue
             shape: list = [None] * n
             fingers: list = [None] * n
